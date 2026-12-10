@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
+from __future__ import absolute_import, division, print_function
+
 from osv import osv
+from poweremail.poweremail_core import get_email_default_lang
 from tools.translate import _
 from signaturit_sdk.signaturit_client import SignaturitClient
 from tools import config
@@ -22,6 +25,22 @@ class PoweremailCore(osv.osv):
 
     _inherit = 'poweremail.core_accounts'
 
+    def get_signaturit_account_id(self, cursor, uid, poweremail_account_id, context=None):
+        if context is None:
+            context = {}
+        process_obj = self.pool.get('giscedata.signatura.process')
+
+        if isinstance(poweremail_account_id, (list, tuple)):
+            poweremail_account_id = poweremail_account_id[0]
+        company_id = 1
+        if 'company_id' in self._columns:
+            account = self.simple_browse(cursor, uid, poweremail_account_id, context=context)
+            if account.company_id:
+                company_id = account.company_id.id
+        return process_obj.get_signature_account_id(
+            cursor, uid, company_id, 'signaturit', context=context
+        )
+
     def get_signaturit_client(self, cursor, uid, poweremail_account_id, context=None):
         """
         :param cursor:
@@ -33,30 +52,70 @@ class PoweremailCore(osv.osv):
         Llavors es busca la conta de signaturit donada d'alta per aquella companyia.
         No pot haver-hi més de un compte per companyia, per tant nomes hauria de haer-hi un resultat.
         """
-        if isinstance(poweremail_account_id, (list, tuple)):
-            poweremail_account_id = poweremail_account_id[0]
+        if context is None:
+            context = {}
+        signature_account_obj = self.pool.get('giscedata.signature.provider.account')
+
         # Compatibilitat enrera: si no existeix el model "giscedata.signature.provider.account" vol dir que el
         # refactor de Signaturit no està instalat al ERP, per tant continuarem funcionant com abans.
-        refactor_signaturit_disponible = self.pool.get('giscedata.signature.provider.account')
-        if refactor_signaturit_disponible and hasattr(refactor_signaturit_disponible, "get_client"):
-            pro_obj = self.pool.get('giscedata.signatura.process')
-            provider = "signaturit"  # De moment nomes tenim emails certificats amb signaturit
-            company_id = 1
-            if 'company_id' in self._columns.keys():
-                info = self.read(cursor, uid, poweremail_account_id, ['company_id'], context=context)
-                if info['company_id']:
-                    company_id = info['company_id'][0]
-            signature_account_id = pro_obj.get_signature_account_id(cursor, uid, company_id, provider, context=context)
-            client = refactor_signaturit_disponible.get_client(cursor, uid, signature_account_id, context=context)
+        if signature_account_obj and hasattr(signature_account_obj, 'get_client'):
+            signature_account_id = self.get_signaturit_account_id(
+                cursor, uid, poweremail_account_id, context=context
+            )
+            client = signature_account_obj.get_client(cursor, uid, signature_account_id, context=context)
         else:
             # Legacy, quan tots els ERPs estiguin a la v25.9 es podrar eliminar
             client = get_signaturit_client()
         return client
 
+    def get_certified_email_branding_id(self, cursor, uid, poweremail_account_id, context=None):
+        if context is None:
+            context = {}
+        branding_obj = self.pool.get('giscedata.signatura.multibranding')
+        mailbox_obj = self.pool.get('poweremail.mailbox')
+        template_obj = self.pool.get('poweremail.templates')
+
+        if not branding_obj or 'type' not in branding_obj._columns:
+            return False
+
+        signature_account_id = self.get_signaturit_account_id(
+            cursor, uid, poweremail_account_id, context=context
+        )
+        ctx = context.copy()
+        ctx['active_test'] = True
+        domain = [
+            ('type', '=', 'certified_email'),
+            ('account_id', '=', signature_account_id),
+        ]
+        if not branding_obj.search(cursor, uid, domain, limit=1, context=ctx):
+            return False
+
+        lang = context.get('lang') or get_email_default_lang()
+        if context.get('poweremail_id'):
+            mail = mailbox_obj.simple_browse(cursor, uid, context['poweremail_id'], context=context)
+            if mail.template_id and mail.reference:
+                record_id = int(mail.reference.split(',')[1])
+                lang = template_obj.get_email_lang(
+                    cursor, uid, mail.template_id, record_id, context=context
+                )
+
+        branding_ids = branding_obj.search(
+            cursor, uid, domain + [('lang', '=', lang)], limit=1, context=ctx
+        )
+        if not branding_ids:
+            return False
+        branding = branding_obj.simple_browse(cursor, uid, branding_ids[0], context=context)
+        return branding.branding_id
+
     def send_mail_certificat(self, cr, uid, ids, addresses, subject='', body=None, payload=None, context=None):
         """
         :return: 'True' si s'ha pogut enviar el email, altrament un missatge de error
         """
+        if context is None:
+            context = {}
+        config_obj = self.pool.get('res.config')
+        mailbox_obj = self.pool.get('poweremail.mailbox')
+
         def parse_body_html(pem_body_html, pem_body_text):
             html = pem_body_text if not pem_body_html else pem_body_html
             if (
@@ -70,8 +129,6 @@ class PoweremailCore(osv.osv):
         client = self.get_signaturit_client(cr, uid, ids, context=context)
         if body is None:
             body = {}
-        if context is None:
-            context = {}
         if payload is None:
             payload = {}
 
@@ -119,8 +176,11 @@ class PoweremailCore(osv.osv):
                 })
 
         # Certified email type
-        request_type = self.pool.get("res.config").get(cr, uid, "signaturit_email_request_type", "open_document")
+        request_type = config_obj.get(cr, uid, "signaturit_email_request_type", "open_document")
         params['type'] = request_type
+        branding_id = self.get_certified_email_branding_id(cr, uid, ids, context=context)
+        if branding_id:
+            params['branding_id'] = branding_id
 
         # Attachments
         documents = []
@@ -142,7 +202,7 @@ class PoweremailCore(osv.osv):
         )
         res = False
         if "id" in response and context.get("poweremail_id"):
-            self.pool.get("poweremail.mailbox").write(cr, uid, context.get("poweremail_id"), {
+            mailbox_obj.write(cr, uid, context.get("poweremail_id"), {
                 'certificat_signature_id': response.get("id"),
                 'certificat_state': "email_processed"
             })
