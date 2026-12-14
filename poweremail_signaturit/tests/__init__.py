@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from test_download_audit_trail import *
+from .test_multibranding import *
 
 from addons import get_module_resource
 from destral import testing
