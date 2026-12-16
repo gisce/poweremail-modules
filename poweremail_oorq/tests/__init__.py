@@ -415,8 +415,9 @@ class TestEnqueue(testing.OOTestCaseWithCursor):
             cursor, uid, 'base', 'res_partner_asus'
         )[1]
 
-        partner_obj = self.openerp.pool.get('res.partner')
-        other_id = partner_obj.create(cursor, uid, {'name': 'Second recipient'})
+        other_id = imd_obj.get_object_reference(
+            cursor, uid, 'base', 'res_partner_agrolait'
+        )[1]
         partner_ids = [partner_id, other_id]
 
         tmpl_id = self.create_template()
