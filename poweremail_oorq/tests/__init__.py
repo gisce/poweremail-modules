@@ -1,5 +1,6 @@
 # coding=utf-8
 from destral import testing
+from mock import patch
 from rq import Queue
 from oorq.oorq import setup_redis_connection
 from signals import DB_CURSOR_COMMIT
@@ -414,12 +415,19 @@ class TestEnqueue(testing.OOTestCaseWithCursor):
             cursor, uid, 'base', 'res_partner_asus'
         )[1]
 
+        partner_obj = self.openerp.pool.get('res.partner')
+        other_id = partner_obj.create(cursor, uid, {'name': 'Second recipient'})
+        partner_ids = [partner_id, other_id]
+
         tmpl_id = self.create_template()
+        report_id = imd_obj.get_object_reference(cursor, uid, 'base', 'report_test')[1]
+        template_obj = self.openerp.pool.get('poweremail.templates')
+        template_obj.write(cursor, uid, [tmpl_id], {'report_template': report_id})
 
         ctx = {
             'active_id': partner_id,
-            'active_ids': [partner_id] * 4,
-            'src_rec_ids': [partner_id] * 4,
+            'active_ids': partner_ids,
+            'src_rec_ids': partner_ids,
             'src_model': 'res.partner',
             'template_id': tmpl_id
         }
@@ -431,3 +439,13 @@ class TestEnqueue(testing.OOTestCaseWithCursor):
         ctx2['save_async'] = True
         wiz.save_to_mailbox(context=ctx2)
         self.assertEqual(len(self.q), 1)
+
+        job_context = self.q.jobs[0].args[5]
+        with patch('netsvc.LocalService') as service:
+            renderer = service.return_value.create
+            renderer.return_value = (b'test report', 'pdf')
+            mail_ids = send_obj._save_to_mailbox_async_base(cursor, uid, job_context)
+
+        self.assertEqual(len(mail_ids), 1)
+        self.assertEqual(renderer.call_count, 1)
+        self.assertEqual(renderer.call_args[0][2], partner_ids)
