@@ -31,7 +31,8 @@ class PoweremailSendWizard(osv.osv_memory):
         ctx = context.copy()
         j_pool = JobsPool()
         if wiz['single_email'] and len(context['src_rec_ids']) > 1:
-            # We send a single email for several records
+            # Keep all report records when the job only creates one email.
+            ctx['report_record_ids'] = context['src_rec_ids'][:]
             context['src_rec_ids'] = context['src_rec_ids'][:1]
         # Copy the original list
         src_rec_ids = context.get('src_rec_ids', [])[:]
